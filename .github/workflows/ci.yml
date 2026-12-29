@@ -17,10 +17,31 @@ jobs:
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           enable-cache: true
-      - run: uv sync --frozen
+      - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy --strict src
+
+  wheel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          python-version: "3.12"
+      - name: Test installed entry point, bundled examples and schemas
+        run: |
+          uv build
+          uv venv "$RUNNER_TEMP/claim"
+          uv pip install --python "$RUNNER_TEMP/claim/bin/python" dist/*.whl
+          unzip -p dist/*.whl agent_claimcheck/py.typed >/dev/null
+          cd "$RUNNER_TEMP"
+          claim/bin/agent-claimcheck validate example:mixed --strict
+          rc=0
+          claim/bin/agent-claimcheck check example:mixed --format jsonl >result.jsonl || rc=$?
+          test "$rc" = 1
+          test "$(wc -l <result.jsonl)" -eq 12
 
   test:
     strategy:
@@ -32,7 +53,7 @@ jobs:
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           enable-cache: true
-      - run: uv sync --frozen
+      - run: uv sync --locked
       - run: uv run pytest -q
 
   reproduce:
@@ -42,7 +63,7 @@ jobs:
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           enable-cache: true
-      - run: uv sync --frozen
+      - run: uv sync --locked
       - run: uv run agent-claimcheck dataset generate --seed 20260924 --out /tmp/benchmark-regen
       - run: diff -rq /tmp/benchmark-regen benchmark/v1
       - run: uv run agent-claimcheck dataset validate benchmark/v1

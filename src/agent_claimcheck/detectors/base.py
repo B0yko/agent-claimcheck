@@ -27,10 +27,10 @@ class DetectorOutput(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     detector: str
-    p_success: float
+    p_success: float = Field(ge=0, le=1, allow_inf_nan=False)
     abstain: bool
     abstain_reason: str | None = None
-    p_calibrated: float | None = None
+    p_calibrated: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
     reasons: list[Reason] = Field(default_factory=list)
     cost_usd: float = 0.0
     latency_ms: float = 0.0

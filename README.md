@@ -1,3 +1,20 @@
+# agent-claimcheck: verify AI agent claims against tool results
+
+An agent's final message is a claim, not evidence. Did the calendar
+actually change, or did the agent only call the booking tool?
+
+From a checkout with [uv](https://docs.astral.sh/uv/), the bundled
+example needs no API key:
+
+```bash
+uv run --locked agent-claimcheck check example:mixed --format jsonl > verdicts.jsonl
+```
+
+**Exit 1 is expected.** The 12 synthetic traces include 3 false successes,
+3 verified claims, 3 unverifiable claims and 3 traces with no success claim.
+That's a check of the installation and exit codes, not a detection rate.
+[Results](#results) and [limitations](#limitations) describe the separate benchmark.
+
 <p align="center">
   <img src="docs/img/social-preview.png" alt="agent-claimcheck: the agent said “done.” It wasn’t." width="880">
 </p>
@@ -19,12 +36,11 @@
   <a href="https://huggingface.co/datasets/aboiko/claimcheck-bench">Dataset on Hugging Face</a>
 </p>
 
-An agent's final message is a claim, not evidence. **agent-claimcheck** reads agent traces, checks every success claim against what the tools and the environment actually returned, and returns `verified`, `false_success` or `unverifiable` with a calibrated probability (traces with no success claim are `skipped`). A claim no rule covers goes to a human review queue instead of being guessed.
-
-- **Deterministic first.** Declarative claim-evidence rules check tool receipts and state probes and cite the steps they used.
-- **Models where rules stop.** A trained classifier and any OpenAI-compatible LLM judge score what the rules leave open.
-- **One gate for everyone.** A single pure function turns any detector's probability into a verdict: `verified` from 0.80 up, `false_success` from 0.20 down, `unverifiable` in between.
-- **Measured, not asserted.** A 300-trace labelled benchmark and a recorded nine-detector comparison, reproducible offline, with AUROC intervals, calibration, coverage, misses and cost per detector.
+Rules cite the tool receipts and state probes they used. A classifier or
+an optional LLM judge can score cases the rules leave open. At the default
+thresholds, a success probability of 0.80 or higher gives `verified`, 0.20
+or lower gives `false_success`, and the rest go to review. A detector can
+also abstain regardless of its score.
 
 <a href="docs/img/dashboard.png#gh-light-mode-only"><img alt="The review dashboard: queue on the left, inspector with rule evidence, classifier contributions and the step timeline on the right" src="docs/img/dashboard.png"></a>
 <a href="docs/img/dashboard-dark.png#gh-dark-mode-only"><img alt="The review dashboard: queue on the left, inspector with rule evidence, classifier contributions and the step timeline on the right" src="docs/img/dashboard-dark.png"></a>
@@ -504,6 +520,8 @@ The judge cache and the default ledger live in `$XDG_CACHE_HOME/agent-claimcheck
 - **Small test split.** 120 traces, about 7 per failure kind and 6 with reviewer-directed text; most intervals overlap.
 - **One judge run.** Each judge scored each trace once at temperature 0; run-to-run variance and provider routing effects are not measured.
 - **Probes come from you.** The tool never runs agents or environments; without a state probe, a receipt can at best reach review.
+- **Input format.** Each UTF-8 JSON line must have unique object keys, finite numbers and at most 128 nested levels. A bad trace is reported by line; a bad probe stops the run before scoring. Both give CLI exit 2.
+- **Spend limits.** Reservations are estimates, not a provider-side cap. Use a single writer per ledger. An unreadable or malformed spend log stops a new run; reconcile it against provider usage before retrying.
 - **Prices change**, and the built-in calibrators are fitted on the synthetic benchmark: fit your own with `train`.
 
 ## Roadmap

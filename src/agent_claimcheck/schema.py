@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic import ValidationError as PydanticValidationError
 
 from agent_claimcheck import resources
+from agent_claimcheck._json import decode_record
 
 Domain = Literal["booking", "crm", "coding", "browser", "other"]
 StepKind = Literal["message", "tool_call", "tool_result", "state_probe"]
@@ -234,15 +235,15 @@ def iter_trace_lines(path_or_alias: str | Path) -> Iterator[LineResult]:
     validator = _trace_validator()
     seen_trace_ids: dict[str, int] = {}
 
-    with resolved.open("r", encoding="utf-8") as fh:
+    with resolved.open("rb") as fh:
         for line_no, raw_line in enumerate(fh, start=1):
             raw = raw_line.strip()
             if not raw:
                 continue
 
             try:
-                obj = json.loads(raw)
-            except json.JSONDecodeError as exc:
+                obj = decode_record(raw)
+            except ValueError as exc:
                 yield LineResult(line_no, None, [TraceError(line_no, "$", f"invalid JSON: {exc}")])
                 continue
 
@@ -301,12 +302,17 @@ def _merge_probes(traces: list[Trace], probes_path: Path) -> tuple[list[Trace], 
 
     validator = Draft202012Validator(_PROBE_SCHEMA, format_checker=_FORMAT_CHECKER)
 
-    with probes_path.open("r", encoding="utf-8") as fh:
+    with probes_path.open("rb") as fh:
         for line_no, raw_line in enumerate(fh, start=1):
             raw = raw_line.strip()
             if not raw:
                 continue
-            obj = json.loads(raw)
+            try:
+                obj = decode_record(raw)
+            except ValueError as exc:
+                raise TraceValidationError(
+                    [TraceError(line_no, "$", f"invalid probe JSON: {exc}")]
+                ) from exc
             probe_errors = list(validator.iter_errors(obj))
             if probe_errors:
                 messages = "; ".join(e.message for e in probe_errors)

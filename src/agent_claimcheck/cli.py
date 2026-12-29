@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections import Counter
 from pathlib import Path
 from typing import Literal
@@ -84,14 +85,14 @@ def validate(
         report = load_traces_report(file, strict=strict, probes=probes)
     except TraceValidationError as exc:
         for err in exc.errors:
-            console.print(f"line {err.line_no}: {err.json_path}: {err.message}")
+            console.print(f"line {err.line_no}: {err.json_path}: {err.message}", markup=False)
         raise typer.Exit(code=2) from None
     except (OSError, ResourceNotFoundError) as exc:
         error_console.print(f"error: {exc}")
         raise typer.Exit(code=2) from None
 
     for err in report.errors:
-        console.print(f"line {err.line_no}: {err.json_path}: {err.message}")
+        console.print(f"line {err.line_no}: {err.json_path}: {err.message}", markup=False)
     for warning in report.warnings:
         console.print(f"warning: {warning}")
 
@@ -140,7 +141,7 @@ def train(
         error_console.print(f"error: {exc}")
         raise typer.Exit(code=2) from None
     for err in report.errors:
-        console.print(f"line {err.line_no}: {err.json_path}: {err.message}")
+        console.print(f"line {err.line_no}: {err.json_path}: {err.message}", markup=False)
 
     extractor = ClaimExtractor(list(builtin_packs().values()))
     views: list[DetectorView] = []
@@ -323,17 +324,20 @@ def check(
     price = _price_from_flags(price_in, price_out)
 
     try:
-        report = load_traces_report(input_file, strict=strict)
+        report = load_traces_report(input_file, strict=strict, probes=probes)
     except TraceValidationError as exc:
         for err in exc.errors:
             error_console.print(f"line {err.line_no}: {err.json_path}: {err.message}")
-        error_console.print("error: aborting on the first invalid line (--strict)")
+        if strict:
+            error_console.print("error: aborting on the first invalid line (--strict)")
         raise typer.Exit(code=2) from None
     except (OSError, ResourceNotFoundError) as exc:
         error_console.print(f"error: {exc}")
         raise typer.Exit(code=2) from None
     for err in report.errors:
         error_console.print(f"line {err.line_no}: {err.json_path}: {err.message}")
+    for warning in report.warnings:
+        error_console.print(f"warning: {warning}")
     if not report.traces:
         error_console.print(f"error: no valid traces loaded from {input_file}")
         raise typer.Exit(code=2)
@@ -358,7 +362,7 @@ def check(
         raise typer.Exit(code=2) from None
 
     try:
-        results = list(checker.check(report.traces, probes=probes))
+        results = list(checker.check(report.traces))
     except (OSError, ResourceNotFoundError) as exc:
         error_console.print(f"error: {exc}")
         raise typer.Exit(code=2) from None
@@ -431,6 +435,9 @@ def _price_from_flags(price_in: float | None, price_out: float | None) -> Price 
         return None
     if price_in is None or price_out is None:
         error_console.print("error: --price-in and --price-out must be given together")
+        raise typer.Exit(code=2)
+    if not (math.isfinite(price_in) and math.isfinite(price_out)):
+        error_console.print("error: --price-in and --price-out must be finite")
         raise typer.Exit(code=2)
     if price_in < 0 or price_out < 0:
         error_console.print("error: --price-in and --price-out must not be negative")

@@ -211,10 +211,8 @@ class JudgeDetector:
 
         assert response.content is not None
         actual = actual_cost_usd(response.usage, list_price)
-        if reservation is not None and self._budget is not None:
-            self._budget.settle(reservation, actual)
-        if self._cache is not None:
-            self._cache.put(key, response.content, response.usage)
+        # Keep the hold until the lifetime ledger reflects the charge. A cache
+        # write failure must not make a completed call disappear from the log.
         if self._ledger is not None:
             self._append_ledger(
                 trace,
@@ -224,6 +222,10 @@ class JudgeDetector:
                 cached=False,
                 status="ok",
             )
+        if reservation is not None and self._budget is not None:
+            self._budget.settle(reservation, actual)
+        if self._cache is not None:
+            self._cache.put(key, response.content, response.usage)
 
         return self._finish(
             response.content,

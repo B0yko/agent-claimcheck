@@ -10,6 +10,7 @@ append-only spend log). None of the three ever sees trace content.
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import time
@@ -20,6 +21,7 @@ from typing import Any
 
 import httpx
 
+from agent_claimcheck._json import decode_record
 from agent_claimcheck.config import DEFAULT_BASE_URL
 from agent_claimcheck.gate import UnknownPriceError
 
@@ -43,6 +45,20 @@ class Price:
 
     price_in_per_m: float
     price_out_per_m: float
+
+    def __post_init__(self) -> None:
+        _check_usd(self.price_in_per_m)
+        _check_usd(self.price_out_per_m)
+
+
+def _check_usd(value: float) -> None:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        raise ValueError("USD amounts must be finite and non-negative")
 
 
 class PriceBook:
@@ -170,7 +186,7 @@ def reservation_usd(request_json: str, max_tokens: int, price: Price) -> float:
     per-endpoint price): request bytes / 2.5 as a token-count proxy for the
     input, `max_tokens` for the output, plus a 10% safety margin.
     """
-    estimated_tokens_in = len(request_json) / 2.5
+    estimated_tokens_in = len(request_json.encode("utf-8")) / 2.5
     raw = estimated_tokens_in * price.price_in_per_m + max_tokens * price.price_out_per_m
     return raw / 1_000_000 * 1.10
 
@@ -198,12 +214,12 @@ class LedgerCapExceeded(Exception):
     """A reservation would push the lifetime ledger total past the cap."""
 
 
-@dataclass
+@dataclass(frozen=True, eq=False)
 class Reservation:
     """An outstanding hold against a `Budget`. Settle or release it once."""
 
     amount: float
-    _closed: bool = field(default=False, repr=False)
+    _owner: object = field(repr=False)
 
 
 class Budget:
@@ -214,6 +230,11 @@ class Budget:
     def __init__(
         self, max_usd: float, ledger: Ledger | None = None, cap: float | None = None
     ) -> None:
+        _check_usd(max_usd)
+        if cap is not None:
+            _check_usd(cap)
+        self._owner = object()
+        self._holds: set[Reservation] = set()
         self.max_usd = max_usd
         self._ledger = ledger
         self._cap = cap
@@ -222,6 +243,7 @@ class Budget:
         self._outstanding = 0.0
 
     def reserve(self, amount: float) -> Reservation:
+        _check_usd(amount)
         with self._lock:
             if self._spent + self._outstanding + amount > self.max_usd:
                 raise BudgetExhausted(
@@ -234,22 +256,29 @@ class Budget:
                         f"reserving ${amount:.6f} would exceed the ${self._cap:.2f} lifetime cap"
                     )
             self._outstanding += amount
-            return Reservation(amount=amount)
+            hold = Reservation(amount, self._owner)
+            self._holds.add(hold)
+            return hold
+
+    def _close(self, reservation: Reservation) -> bool:
+        if reservation._owner is not self._owner:
+            raise ValueError("reservation belongs to another budget")
+        if reservation not in self._holds:
+            return False
+        self._holds.remove(reservation)
+        self._outstanding -= reservation.amount
+        return True
 
     def settle(self, reservation: Reservation, actual: float) -> None:
+        _check_usd(actual)
         with self._lock:
-            if reservation._closed:
+            if not self._close(reservation):
                 raise ValueError("reservation already settled or released")
-            reservation._closed = True
-            self._outstanding -= reservation.amount
             self._spent += actual
 
     def release(self, reservation: Reservation) -> None:
         with self._lock:
-            if reservation._closed:
-                return
-            reservation._closed = True
-            self._outstanding -= reservation.amount
+            self._close(reservation)
 
     def spent(self) -> float:
         with self._lock:
@@ -294,32 +323,38 @@ class Ledger:
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path)
         self._lock = threading.Lock()
+        self._needs_newline = False
         self._total_actual = self._read_initial_total()
 
     def _read_initial_total(self) -> float:
         total = 0.0
         try:
-            with self._path.open("r", encoding="utf-8") as fh:
-                for line in fh:
-                    line = line.strip()
-                    if not line:
+            with self._path.open("rb") as fh:
+                for number, line in enumerate(fh, start=1):
+                    self._needs_newline = not line.endswith(b"\n")
+                    if not line.strip():
                         continue
                     try:
-                        total += float(json.loads(line).get("actual_usd") or 0.0)
-                    except (json.JSONDecodeError, TypeError, ValueError, AttributeError):
-                        continue
-        except OSError:
+                        actual = decode_record(line)["actual_usd"]
+                        _check_usd(actual)
+                        total += actual
+                        _check_usd(total)
+                    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                        raise ValueError(f"invalid ledger entry on line {number}") from exc
+        except FileNotFoundError:
             pass
         return total
 
     def append(self, entry: LedgerEntry) -> None:
-        line = json.dumps(entry.as_dict(), sort_keys=True, ensure_ascii=False)
+        _check_usd(entry.actual_usd)
+        line = json.dumps(entry.as_dict(), sort_keys=True, ensure_ascii=False, allow_nan=False)
         with self._lock:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             with self._path.open("a", encoding="utf-8") as fh:
-                fh.write(line + "\n")
+                fh.write(("\n" if self._needs_newline else "") + line + "\n")
                 fh.flush()
                 os.fsync(fh.fileno())
+            self._needs_newline = False
             self._total_actual += entry.actual_usd
 
     def total_actual(self) -> float:

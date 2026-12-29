@@ -35,6 +35,8 @@ DEFAULT_THRESHOLDS = Thresholds()
 
 def gate(p_success: float, abstain: bool, t: Thresholds = DEFAULT_THRESHOLDS) -> Verdict:
     """Turn a probability and an abstain flag into a verdict. Pure."""
+    if not 0 <= p_success <= 1:
+        raise ValueError("p_success must be a probability in [0, 1]")
     if abstain:
         return "unverifiable"
     if p_success >= t.verified:

@@ -401,6 +401,32 @@ def test_budget_requires_price_book() -> None:
         JudgeDetector(model="m", api_key="k", extra_body={}, budget=Budget(max_usd=1.0))
 
 
+def test_completed_call_is_charged_before_cache_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = Ledger(tmp_path / "calls.jsonl")
+    budget = Budget(1, ledger=ledger, cap=1)
+    cache = JudgeCache(tmp_path)
+
+    def fail(*args: object) -> None:
+        raise OSError("cache full")
+
+    monkeypatch.setattr(cache, "put", fail)
+    detector = JudgeDetector(
+        model="m",
+        api_key="fixture",
+        extra_body={},
+        cache=cache,
+        ledger=ledger,
+        budget=budget,
+        price_book=PriceBook(override=Price(1, 1)),
+        transport=httpx.MockTransport(_ok_handler(_valid_content(), {"cost": 0.002})),
+    )
+    with pytest.raises(OSError, match="cache full"):
+        detector.score(_view())
+    assert ledger.total_actual() == budget.spent() == 0.002
+
+
 def test_ledger_requires_price_book(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         JudgeDetector(
